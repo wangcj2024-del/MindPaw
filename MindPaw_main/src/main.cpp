@@ -117,6 +117,10 @@ void dispatchAgentResponse(const AgentResponse& resp);
 void handleGestureNN(const GestureNNResult& nnResult);
 //---------------文件系统部分--------------------------
 const char *ssidFile = "/ssid.json";//配置存储文件名及路径
+static bool wifiRoutesRegistered = false;
+static bool wifiServerStarted = false;
+static unsigned long lastWifiReconnectAttempt = 0;
+static const unsigned long wifiReconnectIntervalMs = 10000;
 //---------------按键中断部分--------------------------
 void ICACHE_RAM_ATTR handleButtonPress()
 {
@@ -148,6 +152,15 @@ static void sendHtmlPage(AsyncWebServerRequest *request, const char *path)
 //---------------配置页面路由--------------------------
 void handleWiFiConfig()
 {
+if (wifiRoutesRegistered)
+{
+    if (!wifiServerStarted)
+    {
+        server.begin();
+        wifiServerStarted = true;
+    }
+    return;
+}
 
 server.on("/front", HTTP_GET, [](AsyncWebServerRequest *request) {// 当访问 /front 路径时触发舵机动作
     actionstate = 1;  // 更新全局动作状态标志（1通常表示前进/前方动作）
@@ -393,15 +406,32 @@ server.on("/front", HTTP_GET, [](AsyncWebServerRequest *request) {// 当访问 /
 
     server.on("/connect", HTTP_POST, [](AsyncWebServerRequest *request)
               {
-        // 获取POST参数：ssid、pass、city、api
-        String ssid = request->getParam("ssid", true)->value();
-        String pass = request->getParam("pass", true)->value();
-        String city = request->getParam("city", true)->value();
-        String api = request->getParam("api", true)->value();
+        AsyncWebParameter *ssidParam = request->getParam("ssid", true);
+        AsyncWebParameter *passParam = request->getParam("pass", true);
+        AsyncWebParameter *cityParam = request->getParam("city", true);
+        AsyncWebParameter *apiParam = request->getParam("api", true);
 
-        // 打印接收到的参数
+        if (!ssidParam || !passParam) {
+            request->send(400, "application/json",
+                          "{\"status\":\"error\",\"error\":\"ssid and pass are required\"}");
+            return;
+        }
+
+        String ssid = ssidParam->value();
+        String pass = passParam->value();
+        String city = cityParam ? cityParam->value() : cityname;
+        String api = apiParam ? apiParam->value() : weatherapi;
+
+        ssid.trim();
+        city.trim();
+        if (ssid.length() == 0) {
+            request->send(400, "application/json",
+                          "{\"status\":\"error\",\"error\":\"ssid cannot be empty\"}");
+            return;
+        }
+
+        Serial.print("Configuring WiFi SSID: ");
         Serial.println(ssid);
-        Serial.println(pass);
 
         // 保存WiFi信息到JSON文件
         DynamicJsonDocument doc(1024);
@@ -419,7 +449,11 @@ server.on("/front", HTTP_GET, [](AsyncWebServerRequest *request) {// 当访问 /
         cityname = city;
         weatherapi = api;
 
-        // 开始连接WiFi
+        // 保留 AP 配置端口，同时切换 STA 到新网络。
+        WiFi.mode(WIFI_AP_STA);
+        WiFi.persistent(true);
+        WiFi.setAutoReconnect(true);
+        WiFi.disconnect(false);
         WiFi.begin(ssid.c_str(), pass.c_str());
         // 发送HTML响应，告知用户正在连接
         // 发送带UTF-8编码声明的HTML响应
@@ -436,6 +470,20 @@ request->send(200, "text/html; charset=UTF-8",
     "</html>"
 );}
    );
+
+    server.on("/wifi/status", HTTP_GET, [](AsyncWebServerRequest *request) {
+        StaticJsonDocument<256> doc;
+        doc["staConnected"] = WiFi.status() == WL_CONNECTED;
+        doc["staIP"] = WiFi.status() == WL_CONNECTED
+                         ? WiFi.localIP().toString()
+                         : "";
+        doc["apIP"] = WiFi.softAPIP().toString();
+        doc["ssid"] = WiFi.SSID();
+        doc["status"] = WiFi.status();
+        String body;
+        serializeJson(doc, body);
+        request->send(200, "application/json", body);
+    });
 
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request)
               { sendHtmlPage(request, "/index.html"); });
@@ -492,8 +540,12 @@ request->send(200, "text/html; charset=UTF-8",
         sendHtmlPage(request, "/recon_view.html");
     });
 
-    // 启动服务器
-    server.begin();
+    wifiRoutesRegistered = true;
+    if (!wifiServerStarted)
+    {
+        server.begin();
+        wifiServerStarted = true;
+    }
 };
 void loadWiFiConfig()
 {
@@ -523,6 +575,9 @@ if (SPIFFS.begin()) // 成功挂载文件系统
             weatherapi = api;       // 存储API密钥
 
             // 使用存储的凭证尝试连接WiFi
+            WiFi.mode(WIFI_AP_STA);
+            WiFi.persistent(true);
+            WiFi.setAutoReconnect(true);
             WiFi.begin(ssid.c_str(), pass.c_str()); // 转换为C风格字符串
 
             // 设置5秒连接超时（5000ms）
@@ -1329,7 +1384,7 @@ attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButtonPress, RISING);
     // TX→D3 (GPIO0), RX→可选(仅配置时用)
     if (voiceModule.begin(HLKV20_RX_PIN, 9600)) {
         Serial.println("HLK-V20: Voice module ready (UART)");
-        voiceModule.setDebug(false);
+        voiceModule.setDebug(true);
     } else {
         Serial.println("HLK-V20: Voice module not found (skip)");
     }
@@ -1390,6 +1445,9 @@ attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButtonPress, RISING);
     }
 
     // 设置WiFi为热点模式
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.persistent(true);
+    WiFi.setAutoReconnect(true);
     WiFi.softAP(ssid, password);
     Serial.println("热点已启动");
     // 访问的IP地址是 ESP8266 的默认IP：192.168.4.1
@@ -1426,6 +1484,17 @@ attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButtonPress, RISING);
 
 void loop()
 {
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        unsigned long now = millis();
+        if (now - lastWifiReconnectAttempt >= wifiReconnectIntervalMs)
+        {
+            lastWifiReconnectAttempt = now;
+            WiFi.setAutoReconnect(true);
+            WiFi.begin();
+        }
+    }
+
     if (Serial.available() > 0) {
         serialListen();
     }
