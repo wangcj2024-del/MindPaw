@@ -24,15 +24,19 @@
 #include "gesture_nn.h"
 #include "multimodal_fusion.h"
 #include "streaming_recon.h"    // 2.0: 流式 3D 重建感知层客户端
-//---------------按键部分--------------------------
+//---------------按键部分（已禁用：不需要按钮控制）--------------------------
+/*
 #define BUTTON_PIN 2 // GPIO2 引脚 (D4)
 #define BUTTON_PIN2 15
 volatile bool buttonPressed = false;     // 按键标志
 volatile bool buttonPressed2 = false;    // 按键标志
-unsigned long lastPressTime = 0;         // 上次按键时间
-const unsigned long debounceDelay = 50;  // 消抖时间 (ms)
-unsigned long lastPressTime2 = 0;        // 上次按键时间
-const unsigned long debounceDelay2 = 50; // 消抖时间 (ms)
+volatile unsigned long lastPressTime = 0;         // 上次按键时间
+const unsigned long debounceDelay = 100; // 消抖时间 (ms)
+volatile unsigned long lastPressTime2 = 0;        // 上次按键时间
+const unsigned long debounceDelay2 = 100;// 消抖时间 (ms)
+volatile unsigned long buttonIsrCount1 = 0; // 中断触发计数（调试用）
+volatile unsigned long buttonIsrCount2 = 0; // 中断触发计数（调试用）
+*/
 //---------------ADC部分--------------------------
 const float voltageDividerRatio = 8.4; // 分压比（8.4倍缩小）
 const float minVoltage = 6.4; // 电压为0%时
@@ -66,7 +70,7 @@ String cityname = "Shanghai";//城市名称
 String weatherapi = ""; // 请填写心知天气API密钥
 //---------------标签部分--------------------------
 bool initweather = false;  // 天气初始化
-bool freestate = false;//自由模式标签
+bool freestate = false;//自由模式标签（仅状态标志，不触发自动动作）
 int prevEmojiState = -1; // 用于跟踪之前的 emojiState
 int actionstate = 0;//活动状态标签
 int emojiState = 0; // 表情状态标签
@@ -121,24 +125,28 @@ static bool wifiRoutesRegistered = false;
 static bool wifiServerStarted = false;
 static unsigned long lastWifiReconnectAttempt = 0;
 static const unsigned long wifiReconnectIntervalMs = 10000;
-//---------------按键中断部分--------------------------
-void ICACHE_RAM_ATTR handleButtonPress()
+//---------------按键中断部分（已禁用）--------------------------
+/*
+void IRAM_ATTR handleButton1Press()
 {
-
-    unsigned long currentTime = millis();// 获取当前系统运行时间（单位：毫秒）
-
-    if (currentTime - lastPressTime > debounceDelay) // 检查按钮1是否满足去抖条件（避免机械抖动导致的误触发）
-    {
-        buttonPressed = true;     // 设置按钮1按下标志位
-        lastPressTime = currentTime; // 更新按钮1的最后有效按下时间
-    }
-    unsigned long currentTime2 = millis();// 获取当前时间
-    if (currentTime2 - lastPressTime2 > debounceDelay2)// 检查按钮2的去抖条件（使用独立的去抖时间和记录变量）
-    {
-        buttonPressed2 = true;    // 设置按钮2按下标志位
-        lastPressTime2 = currentTime2; // 更新按钮2的最后有效按下时间
+    unsigned long now = millis();
+    buttonIsrCount1++;
+    if (now - lastPressTime > debounceDelay) {
+        lastPressTime = now;
+        buttonPressed = true;
     }
 }
+
+void IRAM_ATTR handleButton2Press()
+{
+    unsigned long now = millis();
+    buttonIsrCount2++;
+    if (now - lastPressTime2 > debounceDelay2) {
+        lastPressTime2 = now;
+        buttonPressed2 = true;
+    }
+}
+*/
 static void sendHtmlPage(AsyncWebServerRequest *request, const char *path)
 {
     if (SPIFFS.exists(path)) {
@@ -720,6 +728,7 @@ if (initweather == false)
 
 void front()
 {
+    Serial.println("[ACTION] front() start");
     servo2.write(140); //舵机2旋转至140度
     servo3.write(40);  //舵机旋转至40度
     delay(100);//延时100s
@@ -747,6 +756,7 @@ void front()
 }
 void back()
 {
+    Serial.println("[ACTION] back() start");
     servo3.write(140);
     servo2.write(40);
     delay(100);
@@ -774,6 +784,7 @@ void back()
 }
 void right()
 {
+    Serial.println("[ACTION] right() start");
     int num = 0;
     while (num < 3)//调用一次执行3次
     {
@@ -815,7 +826,7 @@ void right()
 }
 void left()
 {
-
+    Serial.println("[ACTION] left() start");
     int num = 0;
     while (num < 3)
     {
@@ -857,6 +868,7 @@ void left()
 
 void sitdown()
 {
+    Serial.println("[ACTION] sitdown() start");
     servo2.write(140);
     servo4.write(40);
     delay(3000);
@@ -866,6 +878,7 @@ void sitdown()
 }
 void lie()
 {
+    Serial.println("[ACTION] lie() start");
     servo1.write(180);
     servo3.write(0);
     servo2.write(0);
@@ -880,6 +893,7 @@ void lie()
 
 void toplefthand()
 {
+    Serial.println("[ACTION] toplefthand() start");
     int num = 0;
     while (num < 3)
     {
@@ -894,7 +908,7 @@ void toplefthand()
 }
 void toprighthand()
 {
-
+    Serial.println("[ACTION] toprighthand() start");
     int num = 0;
     while (num < 3)
     {
@@ -909,6 +923,7 @@ void toprighthand()
 }
 void dosleep()
 {
+    Serial.println("[ACTION] dosleep() start");
     servo1.write(0);
     servo3.write(180);
     servo2.write(180);
@@ -921,8 +936,7 @@ void handleVoiceCommand(VoiceCommand cmd) {
     speaker.play(MELODY_COMMAND_OK);
     lastInteractMs = millis();
 
-    Serial.print("Voice command: ");
-    Serial.println(cmd);
+    Serial.printf("VOICE: cmd=%d received, mapping to action...\n", (int)cmd);
 
     switch (cmd) {
         // ----- 运动命令 (走快速通道) -----
@@ -1068,6 +1082,8 @@ void handleVoiceCommand(VoiceCommand cmd) {
             break;
     }
 
+    Serial.printf("VOICE: cmd=%d applied -> actionstate=%d emojiState=%d freestate=%d\n",
+                  (int)cmd, actionstate, emojiState, freestate ? 1 : 0);
     voiceTriggered = true;
 }
 
@@ -1349,17 +1365,13 @@ do {
     u8g2.drawXBMP(0, (64 / 2 - 22 / 2), 128, 22, logo);
 } while (u8g2.nextPage());  // 循环刷新直至完成全帧绘制
 
-// 按钮1配置（通常对应GPIO2）
-// 硬件要求：按钮接地触发，内置上拉保持高电平
+// 按钮中断已禁用：不再占用 GPIO2 / GPIO15，也不再通过按钮驱动舵机
+/*
 pinMode(BUTTON_PIN, INPUT_PULLUP);
-// 配置下降沿中断（物理按下时产生低电平）
-attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), handleButtonPress, FALLING);
-
-// 按钮2配置（通常对应GPIO15）
-// 硬件要求：需外接上拉电阻，按钮接3.3V触发
-pinMode(BUTTON_PIN2, INPUT);  // 无内部上拉模式
-// 配置上升沿中断（物理按下时产生高电平）
-attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButtonPress, RISING);
+attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), handleButton1Press, FALLING);
+pinMode(BUTTON_PIN2, INPUT);
+attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButton2Press, RISING);
+*/
 //启用SPIFFS文件系统
     SPIFFS.begin();
     servo1.attach(engine1, 500, 2500); // 配置舵机PWM，500µs=0度，2500µs=180度
@@ -1482,8 +1494,26 @@ attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButtonPress, RISING);
     u8g2.clearDisplay();
 }
 
+// ---------- Loop 调试追踪开关 (0=关闭，1=开启) ----------
+#define LOOP_DEBUG 1
+#if LOOP_DEBUG
+#define LOOP_TRACE(fmt, ...) Serial.printf("[LOOP] " fmt "\n", ##__VA_ARGS__)
+#else
+#define LOOP_TRACE(fmt, ...) do { } while (0)
+#endif
+
 void loop()
 {
+    // 每秒输出一次状态快照，用于追踪当前数据位置
+    static unsigned long lastLoopTraceMs = 0;
+    if (millis() - lastLoopTraceMs >= 1000) {
+        lastLoopTraceMs = millis();
+        LOOP_TRACE("heartbeat t=%lu actionstate=%d freestate=%d emojiState=%d motionPlaying=%d voiceAvail=%d",
+                   millis(), actionstate, freestate ? 1 : 0, emojiState,
+                   motionEmotion.isPlaying() ? 1 : 0,
+                   voiceModule.isAvailable() ? 1 : 0);
+    }
+
     if (WiFi.status() != WL_CONNECTED)
     {
         unsigned long now = millis();
@@ -1496,6 +1526,7 @@ void loop()
     }
 
     if (Serial.available() > 0) {
+        LOOP_TRACE("stage=serial available");
         serialListen();
     }
 
@@ -1503,7 +1534,11 @@ void loop()
     if (voiceModule.isAvailable()) {
         VoiceCommand voiceCmd = voiceModule.loop();
         if (voiceCmd != VOICE_NONE) {
+            LOOP_TRACE("stage=voice cmd=%d before(action=%d free=%d emoji=%d)",
+                       (int)voiceCmd, actionstate, freestate ? 1 : 0, emojiState);
             handleVoiceCommand(voiceCmd);
+            LOOP_TRACE("stage=voice done action=%d free=%d emoji=%d",
+                       actionstate, freestate ? 1 : 0, emojiState);
         }
     }
 
@@ -1513,6 +1548,8 @@ void loop()
         if (now - cameraModule.getLastCaptureMs() >= cameraModule.getIntervalMs()) {
             if (cameraModule.captureGrayscale(gestureFrameBuffer)) {
                 GestureNNResult nnResult = gestureNN.classify(gestureFrameBuffer);
+                LOOP_TRACE("stage=gesture class=%d conf=%.2f",
+                           (int)nnResult.gesture, nnResult.confidence);
                 handleGestureNN(nnResult);
             }
         }
@@ -1532,6 +1569,7 @@ void loop()
     if (pendingAgentInput && agentState == AGENT_IDLE
         && millis() - agentCooldownMs > AGENT_COOLDOWN_MS) {
 
+        LOOP_TRACE("stage=agent start req=%s", pendingAgentRequestId.c_str());
         agentState = AGENT_BUSY;
         pendingAgentInput = false;
         String textToProcess = pendingAgentText;
@@ -1558,6 +1596,8 @@ void loop()
 
         agentState = AGENT_IDLE;
         agentCooldownMs = millis();
+        LOOP_TRACE("stage=agent done status=%s actionstate=%d emojiState=%d",
+                   agentResultStatus.c_str(), actionstate, emojiState);
     }
     // 对 ADC 数据多次采样并求平均
     float adcVoltage = getAverageAdcVoltage();
@@ -1568,32 +1608,44 @@ void loop()
     // 根据电池电压计算电量百分比
     batteryPercentage = mapBatteryPercentage(batteryVoltage);
 
-    if (buttonPressed)//按键1按下时
+    // 按键控制已禁用，不再通过按钮驱动舵机
+    /*
+    if (buttonPressed)
     {
-        buttonPressed = false; // 清除按键标志
+        buttonPressed = false;
+        lastPressTime = millis();
+        LOOP_TRACE("stage=button1 -> front()");
         front();
+        buttonPressed = false;
     }
     if (buttonPressed2)
     {
-        buttonPressed2 = false; // 清除按键标志
+        buttonPressed2 = false;
+        lastPressTime2 = millis();
+        LOOP_TRACE("stage=button2 -> back()");
         back();
+        buttonPressed2 = false;
     }
+    */
     if (emojiState != prevEmojiState)
     {
+        LOOP_TRACE("stage=emoji change %d -> %d", prevEmojiState, emojiState);
         u8g2.clearDisplay();         // 状态变化时清屏
         prevEmojiState = emojiState; // 更新状态
     }
-    if (freestate)
-    {
-        delay(3000);
-        actionstate = random(0, 10);
-    }
+    // 舵机动作仅由指令驱动（网页/串口/语音/手势/AI），不再定时自动摆动
     // 可以使用switch优化效率
     // 注意: 当情感动作正在播放时，跳过普通动作避免冲突
+    if (actionstate > 0) {
+        LOOP_TRACE("stage=action dispatch actionstate=%d motionPlaying=%d",
+                   actionstate, motionEmotion.isPlaying() ? 1 : 0);
+    }
     if (motionEmotion.isPlaying() && actionstate > 0 && actionstate <= 10) {
-        // 情感动作优先，延后执行普通动作
-        // 将 actionstate 保留，下个循环再试
+        LOOP_TRACE("stage=action BLOCKED by motionEmotion actionstate=%d", actionstate);
     } else {
+        if (actionstate > 0) {
+            LOOP_TRACE("stage=action EXEC actionstate=%d", actionstate);
+        }
     switch (actionstate)
     {
     case 0 /* constant-expression */:

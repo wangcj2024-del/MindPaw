@@ -4,11 +4,12 @@
 // 与 LD3320 不同，HLK-V20 自带语音识别固件，
 // 通过 UART 输出识别结果。仅需 1 个引脚 (RX)。
 //
-// 接线:
-//   HLK-V20 TX → ESP8266 GPIO (任意, 本文档用 D2=GPIO4)
-//   HLK-V20 RX → 可选 (仅用于 PC 配置工具配置)
-//   HLK-V20 VCC → 3.3V
-//   HLK-V20 GND → GND
+// 接线 (重要):
+//   配置工具中 Pb7 设为 UART1_TX (串口发送功能) 时，B7 就是数据输出脚：
+//   HLK-V20 的 B7 (UART1_TX) → ESP8266 的 RX 引脚 (软件串口)
+//   HLK-V20 的 B6 (UART1_RX) → 不接 (仅 PC 配置工具时用)
+//   HLK-V20 VCC → 3.3V (若模块供电为 5V, TX 需加分压到 3.3V)
+//   HLK-V20 GND → GND (必须与 ESP8266 共地)
 //
 // 使用前需在 HLK-V20 配置工具中设置:
 //   1. 波特率: 9600 (默认)
@@ -22,14 +23,11 @@
 #include <SoftwareSerial.h>
 
 // ==================== 引脚配置 ====================
-// HLK-V20 TX → ESP8266 RX 引脚 (SoftwareSerial)
-// 推荐: D2 (GPIO4) — 与 OLED SDA 共用一个引脚?
-// 不, 选空闲引脚: D2 已用于 OLED, 所以用 D1 或 D3
-// 这里使用 D1 (GPIO5) — 与 OLED SCL 复用?
-// 还是用 D0 (GPIO16)?
-// HLK-V20 只在识别触发时才发数据 (1-2 字节/秒)
-// 最佳选择: D3 (GPIO0) — 默认上拉 HIGH ✓ 与 LD3320_CS 释放后重合
-#define HLKV20_RX_PIN D3        // GPIO0 — HLK-V20 TX 接此引脚
+// HLK-V20 的 B7 (配置为 UART1_TX) → ESP8266 的 SoftwareSerial RX 引脚
+// 当前使用 D3 (GPIO0)。注意 GPIO0 是 ESP8266 启动配置脚：
+//   上电/复位时必须为高电平，否则会进入下载模式导致程序不启动。
+//   若 HLK-V20 B7 在开机时输出低电平，请换空闲引脚或加隔离。
+#define HLKV20_RX_PIN D3        // GPIO0 — 接 HLK-V20 的 B7 (UART1_TX)
 
 // ==================== 语音命令枚举 (与 LD3320 兼容) ====================
 enum VoiceCommand : uint8_t {
@@ -103,6 +101,7 @@ private:
     // 行缓冲 — 存放 HLK-V20 输出的 ASCII 字符串
     char _lineBuf[32];
     uint8_t _linePos;
+    unsigned long _lastCharMs;  // 上次收到字符的时间，用于无换行帧的超时判定
 
     // 命令映射表
     const VoiceMapping* _mapping;

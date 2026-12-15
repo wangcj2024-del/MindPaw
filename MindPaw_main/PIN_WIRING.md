@@ -21,7 +21,7 @@ ESP12F 封装引脚排列 (面向芯片, 顶部凹口向上):
 │  SD2□(闪存)                GND □│
 │  SD3□(闪存)               D8□│← GPIO15
 │  GND□                     D4□│← GPIO2 → Button 1 (INPUT_PULLUP)
-│                            D3□│← GPIO0 → HLK-V20 TX (SoftwareSerial RX)
+│                            D3□│← GPIO0 → HLK-V20 B7 (UART1_TX 数据脚)
 │                      D1□│← GPIO5 → OLED SCL (I2C时钟)
 │  ┌─ 3.3V ─ 接SD3 ┐    D2□│← GPIO4 → OLED SDA (I2C数据)
 └───────────────────────────────┘
@@ -47,9 +47,9 @@ ESP12F 封装引脚排列 (面向芯片, 顶部凹口向上):
 | | VCC → 3.3V, GND → GND | — | 实测 3.3V 供电够 |
 | | **SDA/SDI** | → OV2640 SDA | SDA 需 4.7KΩ 上拉 |
 | | **SCL/SIOC** | → OV2640 SCL | 与 SDA 配合 I2C 控制 |
-| **HLK-V20** | **GPIO0 (D3) = UART RX** | HLK-V20 TX → D3 | SoftwareSerial 仅接收 |
+| **HLK-V20** | **GPIO0 (D3) = UART RX** | HLK-V20 **B7 (UART1_TX)** → D3 | 需在配置工具中把 Pb7 设为 UART1_TX |
 | | 不接 RX | HLK-V20 RX 悬空 | 仅在 PC 配置时接 USB-TTL |
-| | VCC → 3.3V~5V, GND → GND | — | 可宽电压 3.3~5V |
+| | VCC → 3.3V, GND → GND | — | 若模块 5V 供电，TX 需分压到 3.3V；必须共地 |
 | **扬声器** | **GPIO16 (D0)** | 信号 → 三极管基极 | Servo 2 和二选一 |
 | 或保留 Servo 2 | **GPIO16 (D0)** | 仅接 Servo 2 | 扬声器改用 D2/D3？ |
 | **Button 1** | **GPIO2 (D4)** | 按键 → GND | INPUT_PULLUP |
@@ -152,7 +152,7 @@ ESP12F                     │                                │
 
 | 引脚 | 功能 | 优先级 |
 |------|------|--------|
-| **GPIO0 (D3)** | HLK-V20 RX (SoftwareSerial) | ✅ 必须 |
+| **GPIO0 (D3)** | HLK-V20 **B7 (UART1_TX)** → SoftwareSerial RX | ✅ 必须 |
 | **GPIO2 (D4)** | Button 1 (INPUT_PULLUP) | ✅ 建议保留 |
 | **GPIO4 (D2)** | OLED SDA (I2C) | ✅ 必须 |
 | **GPIO5 (D1)** | OLED SCL (I2C) | ✅ 必须 |

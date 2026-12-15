@@ -39,6 +39,7 @@ HLKV20::HLKV20() {
     _debug = false;
     _lastCmd = VOICE_NONE;
     _linePos = 0;
+    _lastCharMs = 0;
     _lineBuf[0] = '\0';
     _mapping = DEFAULT_MAPPING;
     _mappingCount = sizeof(DEFAULT_MAPPING) / sizeof(DEFAULT_MAPPING[0]);
@@ -49,19 +50,22 @@ bool HLKV20::begin(uint8_t rxPin, uint32_t baud) {
     if (_initialized) return true;
 
     // 创建 SoftwareSerial 实例 (仅接收, 不发送)
-    // 使用动态分配避免在模块未用时占用内存
-    _serial = new SoftwareSerial(-1, rxPin, false);  // -1 = 不发送
+    // 构造函数顺序: SoftwareSerial(rxPin, txPin, invert)，txPin=-1 表示不发送
+    // 注意: 按截图配置 Pb7=UART1_TX 时，B7 是数据输出脚
+    _serial = new SoftwareSerial(rxPin, -1, false);
     if (!_serial) {
         Serial.println("HLK-V20: Failed to create SoftwareSerial");
         return false;
     }
 
     _serial->begin(baud);
+    _serial->listen();  // 确保本对象独占 SoftwareSerial 接收
     _linePos = 0;
+    _lastCharMs = 0;
     _initialized = true;
 
     if (_debug) {
-        Serial.printf("HLK-V20: Initialized on GPIO%d @ %d baud\n", rxPin, baud);
+        Serial.printf("HLK-V20: Initialized RX=GPIO%d @ %d baud (no TX)\n", rxPin, baud);
     }
 
     return true;
@@ -121,17 +125,21 @@ VoiceCommand HLKV20::loop() {
     // 读取所有可用字符
     while (_serial->available() > 0) {
         char c = (char)_serial->read();
+        _lastCharMs = millis();
 
-        // 调试输出 (显示原始数据)
-        if (_debug && c >= 32 && c < 127) {
-            // 不在这里输出，避免刷屏
+        // 调试: 打印语音模块输出的每一个原始字符，确认模块是否有数据发出
+        if (_debug) {
+            if (c >= 32 && c < 127) Serial.printf("VOICE_RX: '%c'\n", c);
+            else Serial.printf("VOICE_RX: 0x%02X\n", (uint8_t)c);
         }
 
         // 换行符 → 处理完整一行
         if (c == '\n' || c == '\r') {
             if (_linePos > 0) {
                 _lineBuf[_linePos] = '\0';  // 终止字符串
+                if (_debug) Serial.printf("VOICE_RX: complete line=\"%s\"\n", _lineBuf);
                 _lastCmd = matchCommand(_lineBuf);
+                if (_debug) Serial.printf("VOICE_RX: mapped cmd=%d\n", _lastCmd);
                 _linePos = 0;
                 return _lastCmd;
             }
@@ -142,6 +150,16 @@ VoiceCommand HLKV20::loop() {
         if (c >= 32 && c < 127 && _linePos < sizeof(_lineBuf) - 1) {
             _lineBuf[_linePos++] = c;
         }
+    }
+
+    // 模块若输出不带换行符（如裸 "CMD1"），用空闲超时判定一帧结束
+    if (_linePos > 0 && millis() - _lastCharMs >= 30) {
+        _lineBuf[_linePos] = '\0';
+        if (_debug) Serial.printf("VOICE_RX: timeout frame=\"%s\"\n", _lineBuf);
+        _lastCmd = matchCommand(_lineBuf);
+        if (_debug) Serial.printf("VOICE_RX: mapped cmd=%d\n", _lastCmd);
+        _linePos = 0;
+        return _lastCmd;
     }
 
     return VOICE_NONE;  // 无新命令
