@@ -13,7 +13,7 @@
 #define STREAMING_RECON_H
 
 #include <Arduino.h>
-#include <ESP8266HTTPClient.h>
+#include "platform_network.h"
 #include <WiFiClient.h>
 
 // 默认推流配置

@@ -3,13 +3,13 @@
 //CodeVersion:V2.0  (MindPaw 2.0 — 流式 3D 重建感知层)
 //---------------导入库--------------------------
 #include <Arduino.h>
-#include <Servo.h>
+#include "board_config.h"
+#include "servo_output.h"
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <FS.h>
-#include <ESP8266WiFi.h>
 #include <ESPAsyncWebServer.h>
-#include <ESP8266HTTPClient.h>
+#include "platform_network.h"
 #include <NTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFiUdp.h>
@@ -24,6 +24,7 @@
 #include "gesture_nn.h"
 #include "multimodal_fusion.h"
 #include "streaming_recon.h"    // 2.0: 流式 3D 重建感知层客户端
+
 //---------------按键部分（已禁用：不需要按钮控制）--------------------------
 /*
 #define BUTTON_PIN 2 // GPIO2 引脚 (D4)
@@ -37,6 +38,7 @@ const unsigned long debounceDelay2 = 100;// 消抖时间 (ms)
 volatile unsigned long buttonIsrCount1 = 0; // 中断触发计数（调试用）
 volatile unsigned long buttonIsrCount2 = 0; // 中断触发计数（调试用）
 */
+
 //---------------ADC部分--------------------------
 const float voltageDividerRatio = 8.4; // 分压比（8.4倍缩小）
 const float minVoltage = 6.4; // 电压为0%时
@@ -45,16 +47,16 @@ const int numSamples = 10;//定义采用次数
 float batteryVoltage = 0; // 计算电池电压
 int batteryPercentage = 0;//电量百分比
 //---------------舵机部分--------------------------
-Servo servo1;//声明舵机1
-Servo servo2;//声明舵机2
-Servo servo3;//声明舵机3
-Servo servo4;//声明舵机4
-int engine1 = 14;                 // 舵机1引脚
-int engine2 = 16;                 // 舵机2引脚
-int engine3 = 12;                 // 舵机3引脚
-int engine4 = 13;                 // 舵机4引脚
+MindPawServo servo1;//声明舵机1
+MindPawServo servo2;//声明舵机2
+MindPawServo servo3;//声明舵机3
+MindPawServo servo4;//声明舵机4
+int engine1 = 0; // PCA9685 channels, not GPIOs
+int engine2 = 1;
+int engine3 = 2;
+int engine4 = 3;
 //---------------屏幕部分--------------------------
-U8G2_SSD1306_128X64_NONAME_1_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE, /* clock=*/5, /* data=*/4); // 使用SSD1306屏幕驱动,时钟引脚5，数据引脚4
+U8G2_SSD1306_128X64_NONAME_1_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE, /* clock=*/MP_SCL, /* data=*/MP_SDA); // SSD1306 uses the selected board I2C pins
 //---------------网络部分--------------------------
 const char *ssid = "MindPaw";//WIFI名称
 const char *password = "mindpaw1234"; // AP 密码 (建议连接后修改)
@@ -128,6 +130,9 @@ static const unsigned long wifiReconnectIntervalMs = 10000;
 //---------------按键中断部分（已禁用）--------------------------
 /*
 void IRAM_ATTR handleButton1Press()
+
+//---------------按键中断部分--------------------------
+void MP_ISR_ATTR handleButtonPress()
 {
     unsigned long now = millis();
     buttonIsrCount1++;
@@ -1213,7 +1218,11 @@ float getAverageAdcVoltage()
     // 多次采样
     for (int i = 0; i < numSamples; i++)
     {
-        totalAdcValue += analogRead(A0); // 读取 ADC 数据
+#if defined(ESP32)
+        totalAdcValue += analogReadMilliVolts(MP_BATTERY_ADC);
+#else
+        totalAdcValue += analogRead(MP_BATTERY_ADC);
+#endif
         delay(10);                       // 每次采样间隔 10ms
     }
 
@@ -1221,7 +1230,11 @@ float getAverageAdcVoltage()
     float averageAdcValue = totalAdcValue / (float)numSamples;
 
     // 将 ADC 值转换为电压
-    return (averageAdcValue / 1023.0) * 1.0; // ESP8266 的参考电压为 1.0V
+#if defined(ESP32)
+    return averageAdcValue / 1000.0f;
+#else
+    return (averageAdcValue / 1023.0) * 1.0;
+#endif
 }
 
 // 计算电池电量百分比的函数
@@ -1244,6 +1257,35 @@ void serialListen(){
     // 处理接收到的字符串
     Serial.print("Received: ");
     Serial.println(receivedString);
+
+    // Diagnostics run in loop, never concurrently in an async web callback.
+    if (receivedString == "camera jpeg" || receivedString == "camera gray") {
+        if (!cameraModule.isAvailable()) {
+            Serial.println("CAMERA_ERROR unavailable");
+            return;
+        }
+        if (receivedString == "camera gray") {
+            if (!cameraModule.captureGrayscale(gestureFrameBuffer)) {
+                Serial.println("CAMERA_ERROR capture");
+                return;
+            }
+            Serial.println("CAMERA_GRAY 1200");
+            Serial.write(gestureFrameBuffer, sizeof(gestureFrameBuffer));
+        } else {
+            uint8_t* frame = static_cast<uint8_t*>(malloc(RECON_MAX_JPEG_BYTES));
+            size_t length = 0;
+            if (!frame || !cameraModule.captureJpeg(frame, RECON_MAX_JPEG_BYTES, length)) {
+                free(frame);
+                Serial.println("CAMERA_ERROR capture_or_capacity");
+                return;
+            }
+            Serial.printf("CAMERA_JPEG %u\n", unsigned(length));
+            Serial.write(frame, length);
+            free(frame);
+        }
+        Serial.println();
+        return;
+    }
 
     // 支持 "ask <文本>" 命令 — 发送给 AI Agent
     if (receivedString.startsWith("ask ")) {
@@ -1351,6 +1393,8 @@ void serialListen(){
 }
 void setup()
 {
+Serial.begin(115200);
+Wire.begin(MP_SDA, MP_SCL);
 u8g2.begin();
 u8g2.setDisplayRotation(U8G2_R2);
 // OLED 显示初始化与按钮中断配置
@@ -1368,10 +1412,13 @@ do {
 // 按钮中断已禁用：不再占用 GPIO2 / GPIO15，也不再通过按钮驱动舵机
 /*
 pinMode(BUTTON_PIN, INPUT_PULLUP);
+
 attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), handleButton1Press, FALLING);
 pinMode(BUTTON_PIN2, INPUT);
 attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButton2Press, RISING);
 */
+
+// GPIO15 is camera CS; no second button on this pin.
 //启用SPIFFS文件系统
     SPIFFS.begin();
     servo1.attach(engine1, 500, 2500); // 配置舵机PWM，500µs=0度，2500µs=180度
@@ -1382,8 +1429,6 @@ attachInterrupt(digitalPinToInterrupt(BUTTON_PIN2), handleButton2Press, RISING);
     servo3.write(90);
     servo2.write(90);
     servo4.write(90);
-    // 初始化串口
-    Serial.begin(115200);
 
     //---------------初始化新模块--------------------------
     // 初始化扬声器 (开机音效)
@@ -1618,6 +1663,7 @@ void loop()
         front();
         buttonPressed = false;
     }
+
     if (buttonPressed2)
     {
         buttonPressed2 = false;
@@ -1627,6 +1673,7 @@ void loop()
         buttonPressed2 = false;
     }
     */
+
     if (emojiState != prevEmojiState)
     {
         LOOP_TRACE("stage=emoji change %d -> %d", prevEmojiState, emojiState);

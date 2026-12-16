@@ -53,13 +53,18 @@ bool HLKV20::begin(uint8_t rxPin, uint32_t baud) {
     // 构造函数顺序: SoftwareSerial(rxPin, txPin, invert)，txPin=-1 表示不发送
     // 注意: 按截图配置 Pb7=UART1_TX 时，B7 是数据输出脚
     _serial = new SoftwareSerial(rxPin, -1, false);
+
     if (!_serial) {
-        Serial.println("HLK-V20: Failed to create SoftwareSerial");
+        Serial.println("HLK-V20: Failed to create UART receiver");
         return false;
     }
 
+#if defined(ESP8266)
     _serial->begin(baud);
     _serial->listen();  // 确保本对象独占 SoftwareSerial 接收
+#else
+    _serial->begin(baud, SERIAL_8N1, rxPin, -1);
+#endif
     _linePos = 0;
     _lastCharMs = 0;
     _initialized = true;
